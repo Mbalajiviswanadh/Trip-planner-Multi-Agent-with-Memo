@@ -207,7 +207,9 @@ export default function McpModal({ open, onClose, onChanged }) {
     if (!popup || popup.closed || typeof popup.closed === 'undefined') {
       setBusySlug('')
       setPendingAuthUrl(url)
-      setError('Your browser blocked the authorization popup. Click "Open Authorization Window" below to continue.')
+      setError(
+        'Your browser blocked the popup window. Allow pop-ups for this site in your address bar, or open authorization in a new tab below.'
+      )
       return false
     }
 
@@ -353,18 +355,18 @@ export default function McpModal({ open, onClose, onChanged }) {
                   <span>{error}</span>
                 </div>
                 {pendingAuthUrl && (
-                  <button
-                    type="button"
+                  <a
+                    href={pendingAuthUrl}
+                    target="_blank"
+                    rel="opener"
                     onClick={() => {
                       setError('')
-                      setBusySlug('custom_remote')
-                      openOAuthPopup(pendingAuthUrl)
                     }}
                     className="btn btn-outline self-start text-xs !py-1.5 !px-3 border-danger/40 text-danger hover:bg-danger/10"
                   >
                     <ExternalLink size={13} />
-                    Open Authorization Window
-                  </button>
+                    Open Authorization Tab
+                  </a>
                 )}
               </div>
             )}
