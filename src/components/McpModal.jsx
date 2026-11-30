@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Calendar, CheckCircle2, ChevronDown, ChevronRight, ExternalLink,
@@ -90,6 +90,8 @@ export default function McpModal({ open, onClose, onChanged }) {
   const [busySlug, setBusySlug] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [pendingAuthUrl, setPendingAuthUrl] = useState('')
+  const popupPollRef = useRef(null)
 
   // Custom remote MCP form
   const [customName, setCustomName] = useState('')
@@ -119,7 +121,11 @@ export default function McpModal({ open, onClose, onChanged }) {
       setCustomUrl('')
       setCustomTransport('streamable_http')
       setCustomKey('')
+      setPendingAuthUrl('')
       loadAll()
+    } else if (popupPollRef.current) {
+      clearInterval(popupPollRef.current)
+      popupPollRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -127,7 +133,12 @@ export default function McpModal({ open, onClose, onChanged }) {
   useEffect(() => {
     const onMsg = (ev) => {
       if (ev?.data?.type === 'mcp_oauth_result') {
+        if (popupPollRef.current) {
+          clearInterval(popupPollRef.current)
+          popupPollRef.current = null
+        }
         setBusySlug('')
+        setPendingAuthUrl('')
         if (ev.data.success) {
           setNotice(ev.data.message || 'Connected!')
           setError('')
@@ -139,33 +150,92 @@ export default function McpModal({ open, onClose, onChanged }) {
       }
     }
     window.addEventListener('message', onMsg)
-    return () => window.removeEventListener('message', onMsg)
+    return () => {
+      window.removeEventListener('message', onMsg)
+      if (popupPollRef.current) {
+        clearInterval(popupPollRef.current)
+        popupPollRef.current = null
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const openOAuthPopup = (url) => {
+  const openBlankPopup = () => {
     const w = 520
     const h = 640
     const left = window.screenX + (window.outerWidth - w) / 2
     const top = window.screenY + (window.outerHeight - h) / 2
-    window.open(url, 'tripmate_mcp_oauth', `width=${w},height=${h},left=${left},top=${top}`)
+    const popup = window.open('about:blank', 'tripmate_mcp_oauth', `width=${w},height=${h},left=${left},top=${top}`)
+    if (popup && !popup.closed) {
+      try {
+        popup.document.write(
+          '<html><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#0f172a;color:#e2e8f0;"><p>Connecting to authorization server…</p></body></html>'
+        )
+      } catch {
+        // Ignore cross-origin write errors if reused
+      }
+    }
+    return popup
+  }
+
+  const watchPopupClose = (popup) => {
+    if (popupPollRef.current) clearInterval(popupPollRef.current)
+    popupPollRef.current = setInterval(() => {
+      if (!popup || popup.closed) {
+        clearInterval(popupPollRef.current)
+        popupPollRef.current = null
+        // Allow postMessage a brief moment to arrive before clearing spinner
+        setTimeout(() => {
+          setBusySlug('')
+        }, 400)
+      }
+    }, 500)
+  }
+
+  const openOAuthPopup = (url, preOpenedPopup = null) => {
+    let popup = preOpenedPopup
+    if (popup && !popup.closed) {
+      popup.location.href = url
+    } else {
+      const w = 520
+      const h = 640
+      const left = window.screenX + (window.outerWidth - w) / 2
+      const top = window.screenY + (window.outerHeight - h) / 2
+      popup = window.open(url, 'tripmate_mcp_oauth', `width=${w},height=${h},left=${left},top=${top}`)
+    }
+
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      setBusySlug('')
+      setPendingAuthUrl(url)
+      setError('Your browser blocked the authorization popup. Click "Open Authorization Window" below to continue.')
+      return false
+    }
+
+    setPendingAuthUrl('')
+    watchPopupClose(popup)
+    return true
   }
 
   const connectBuiltin = async (entry) => {
     setBusySlug(entry.slug)
     setError('')
     setNotice('')
+    setPendingAuthUrl('')
+    // Open popup synchronously on click so browsers don't block it after the async API call
+    const prePopup = openBlankPopup()
     try {
       const res = await api.mcpConnect({ server_slug: entry.slug, display_name: entry.name })
       if (res.status === 'auth_required' && res.authorize_url) {
-        openOAuthPopup(res.authorize_url)
+        openOAuthPopup(res.authorize_url, prePopup)
       } else {
+        if (prePopup && !prePopup.closed) prePopup.close()
         setNotice(`Connected ${entry.name}!`)
         setBusySlug('')
         await loadAll()
         setTab('connected')
       }
     } catch (e) {
+      if (prePopup && !prePopup.closed) prePopup.close()
       setError(e?.message || `Could not connect ${entry.name}.`)
       setBusySlug('')
     }
@@ -177,6 +247,7 @@ export default function McpModal({ open, onClose, onChanged }) {
     setBusySlug('custom_remote')
     setError('')
     setNotice('')
+    setPendingAuthUrl('')
     try {
       const res = await api.mcpConnect({
         server_slug: 'custom_remote',
@@ -276,9 +347,25 @@ export default function McpModal({ open, onClose, onChanged }) {
 
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {error && (
-              <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 p-3 text-xs text-danger">
-                <AlertCircle size={15} className="shrink-0 mt-0.5" />
-                <span>{error}</span>
+              <div className="flex flex-col gap-2 rounded-xl border border-danger/30 bg-danger/10 p-3 text-xs text-danger">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+                {pendingAuthUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('')
+                      setBusySlug('custom_remote')
+                      openOAuthPopup(pendingAuthUrl)
+                    }}
+                    className="btn btn-outline self-start text-xs !py-1.5 !px-3 border-danger/40 text-danger hover:bg-danger/10"
+                  >
+                    <ExternalLink size={13} />
+                    Open Authorization Window
+                  </button>
+                )}
               </div>
             )}
             {notice && (
